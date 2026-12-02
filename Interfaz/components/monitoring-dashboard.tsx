@@ -82,13 +82,13 @@ export function MonitoringDashboard() {
     return () => { window.clearTimeout(loader); window.clearInterval(clock); } 
   }, []);
 
-  // CONEXIÓN MQTT A DEBIAN
+  // CONEXIÓN MQTT AL BROKER (Docker local o Debian en red)
   useEffect(() => {
-    // Nos conectamos al servidor MQTT por WebSockets (puerto 9001)
-    const client = mqtt.connect('ws://192.168.0.84:9001');
+    const mqttUrl = process.env.NEXT_PUBLIC_MQTT_URL || 'ws://localhost:9001';
+    const client = mqtt.connect(mqttUrl);
 
     client.on('connect', () => {
-      console.log('✅ Dashboard conectado a Mosquitto (Debian)');
+      console.log(`✅ Dashboard conectado a Mosquitto (${mqttUrl})`);
       client.subscribe('proyecto/#'); // Suscripción a todos los sensores
     });
 
