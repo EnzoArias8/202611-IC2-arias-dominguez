@@ -4,8 +4,9 @@
 #include <max6675.h>
 
 const char* ssid = "Personal-CARINA -2.4Ghz";
-const char* password = "22715891CG"; 
+const char* password = "22715891CG";
 IPAddress mqtt_server(192, 168, 0, 84);
+const int mqtt_port = 1883;
 
 WiFiClient espClient;
 PubSubClient client(espClient);
@@ -17,7 +18,14 @@ MAX6675 thermocouple(18, 5, 19); // CLK, CS, DO
 const int GAS_SAMPLES = 10;
 const int GAS_NOISE_FLOOR = 10;
 
+const unsigned long PUBLISH_INTERVAL_MS = 5000;
+const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
+const unsigned long RECONNECT_MIN_BACKOFF_MS = 5000;
+const unsigned long RECONNECT_MAX_BACKOFF_MS = 30000;
+
 unsigned long lastMsg = 0;
+unsigned long lastReconnectAttempt = 0;
+unsigned long reconnectBackoff = RECONNECT_MIN_BACKOFF_MS;
 
 int readGasAverage() {
   long total = 0;
@@ -37,53 +45,86 @@ int readGasAverage() {
   return promedio;
 }
 
+void connectWiFiWithTimeout() {
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid, password);
+
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - start) < WIFI_CONNECT_TIMEOUT_MS) {
+    Serial.println("Esperando conexion WiFi...");
+    delay(500);
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("WiFi conectado. IP: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("Timeout WiFi inicial; se reintentara en loop().");
+  }
+}
+
+bool tryReconnect() {
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.reconnect();
+    return false;
+  }
+
+  char clientId[32];
+  snprintf(clientId, sizeof(clientId), "NodoCoccion-%04X", (unsigned int)random(0xffff));
+
+  if (client.connect(clientId)) {
+    Serial.println("MQTT conectado.");
+    reconnectBackoff = RECONNECT_MIN_BACKOFF_MS;
+    return true;
+  }
+
+  Serial.printf("Error MQTT (estado %d); reintento en %lu ms\n", client.state(), reconnectBackoff);
+  return false;
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.println("Iniciando nodo de coccion...");
-  WiFi.begin(ssid, password);
-  while (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Esperando conexion WiFi...");
-    delay(2000);
-  }
-  Serial.print("WiFi conectado. IP: ");
-  Serial.println(WiFi.localIP());
-  
-  client.setServer(mqtt_server, 1883);
+  connectWiFiWithTimeout();
+
+  client.setServer(mqtt_server, mqtt_port);
   delay(500); // Estabilizar el chip MAX6675
 }
 
-void reconnect() {
-  while (!client.connected()) {
-    String clientId = "NodoCoccion-" + String(random(0xffff), HEX);
-    if (!client.connect(clientId.c_str())) {
-      Serial.printf("Error MQTT (estado %d); reintentando...\n", client.state());
-      delay(5000);
-    } else {
-      Serial.println("MQTT conectado.");
-    }
-  }
-}
-
 void loop() {
-  if (!client.connected()) reconnect();
+  unsigned long now = millis();
+
+  if (!client.connected()) {
+    if (now - lastReconnectAttempt >= reconnectBackoff) {
+      lastReconnectAttempt = now;
+      if (!tryReconnect()) {
+        reconnectBackoff = min(reconnectBackoff * 2, RECONNECT_MAX_BACKOFF_MS);
+      }
+    }
+    return;
+  }
+
   client.loop();
 
-  unsigned long now = millis();
-  if (now - lastMsg > 5000) {
+  if (now - lastMsg >= PUBLISH_INTERVAL_MS) {
     lastMsg = now;
 
     int valorGasRaw = readGasAverage();
     int valorGas = constrain((valorGasRaw * 100) / 4095, 0, 100);
     float tempIndustrial = thermocouple.readCelsius();
 
-    Serial.printf("Coccion -> Gas: %d%%\n", valorGas);
-    client.publish("proyecto/gas", String(valorGas).c_str());
+    char gasPayload[8];
+    snprintf(gasPayload, sizeof(gasPayload), "%d", valorGas);
+    Serial.printf("Coccion -> Gas: %s%%\n", gasPayload);
+    client.publish("proyecto/gas", gasPayload);
 
     if (isnan(tempIndustrial) || tempIndustrial <= 0.0f) {
       Serial.printf("Coccion -> Lectura MAX6675 invalida (%.2f C). Revisar termopar y conexiones CLK=18, CS=5, DO=19\n", tempIndustrial);
     } else {
-      Serial.printf("Coccion -> Horno: %.2f°C\n", tempIndustrial);
-      bool publicado = client.publish("proyecto/temperatura_industrial", String(tempIndustrial, 2).c_str());
+      char tempPayload[16];
+      snprintf(tempPayload, sizeof(tempPayload), "%.2f", tempIndustrial);
+      Serial.printf("Coccion -> Horno: %s°C\n", tempPayload);
+      bool publicado = client.publish("proyecto/temperatura_industrial", tempPayload);
       Serial.printf("MQTT temperatura: %s (conectado: %s)\n",
                     publicado ? "publicada" : "fallo",
                     client.connected() ? "si" : "no");

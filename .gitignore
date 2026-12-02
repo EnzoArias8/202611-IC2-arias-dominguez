@@ -1,0 +1,25 @@
+# Entorno y secretos
+.env
+.env*.local
+**/include/secrets.h
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / Next.js
+node_modules/
+.next/
+
+# PlatformIO
+.pio/
+
+# Mosquitto runtime
+mosquitto/data/
+mosquitto/log/
+
+# Sistema
+.DS_Store
+Thumbs.db
